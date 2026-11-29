@@ -1,128 +1,62 @@
-# C64-DOS Command Reference
+# C64-DOS Command Reference (v1.1)
 
-C64-DOS provides a DOS-flavored command-line interface for the Commodore 64.
+C64-DOS provides a DOS-flavored command-line interface for the Commodore 64,
+extended with **C64-NET** networking and **USB** device support.
 
 ## Prompts
 
 | Prompt    | Description                                      |
 |-----------|--------------------------------------------------|
 | `C64:\>`  | Default shell prompt                             |
-| `8:\>`    | Current device is drive 8                        |
+| `NET:\>`  | Network shell (after `NET` command)              |
+| `8:\>`    | Disk drive 8 prompt                              |
 | `BASIC>`  | Returned to native Commodore BASIC               |
-| `ERR>`    | Last command produced an error                   |
 
 ## Core Commands
 
-### DIR
-List the contents of the current disk.
+| Command | Action |
+|---------|--------|
+| `DIR` / `DIR 10` | List floppy (8) or USB (10) directory |
+| `LOAD"NAME",8,1` | Load program from floppy |
+| `LOAD"NAME",10,1` | Load program from USB |
+| `SAVE"NAME",8` | Save program |
+| `TYPE"NAME",8` / `TYPE"NAME",10` | Display sequential file |
+| `SCRATCH"NAME",8` | Delete file |
+| `RENAME"NEW=OLD",8` | Rename file |
+| `COPY"NEW=OLD",8` | Copy file |
+| `HEADER"DISK",8` | Format disk |
+| `STATUS` | Drive status + current display mode |
+| `STATUS USB` | USB device info |
+| `STATUS NET` | Network cartridge info |
+| `MODE` | Show current display mode |
+| `MODE CLASSIC` | 40×25 green phosphor text |
+| `MODE HIRES` | 320×200 multicolor |
+| `MODE USB` | 800×600 via USB display adapter |
+| `INFO LIMITS` | File size / memory limits |
+| `HELP` | Command list |
+| `BASIC` | Exit to BASIC |
+| `RESET` | Reboot BRICK-64 |
 
-```
-C64:\> DIR
-```
+## Network Commands (C64-NET)
 
-Example output:
-```
-0 "BRICK-64        " 64 2A
-12 "HELLO.PRG"      PRG  12
-34 "README.SEQ"     SEQ  34
-202 BLOCKS FREE
-```
+| Command | Action |
+|---------|--------|
+| `IFCONFIG` / `IP` | Show IP configuration |
+| `PING <host>` | ICMP echo |
+| `NETSTAT` | Active connections |
+| `HTTPGET <url>` | Simple HTTP fetch (demo) |
+| `NET` | Switch to `NET:\>` prompt |
 
-### LOAD
-Load a program into memory.
+## USB
 
-```
-C64:\> LOAD"HELLO.PRG",8,1
-LOADING
-READY.
-```
+- Device number **10**
+- Simulated volume `USB-STICK` with sample files (`GAMES.PRG`, `NOTES.SEQ`, `PHOTO.KOA`)
+- `DIR 10`, `LOAD"…",10,1`, `TYPE"…",10`, `STATUS USB`
 
-### SAVE
-Save the current program.
+## Display Modes
 
-```
-C64:\> SAVE"MYPROG",8
-```
-
-### TYPE
-Display the contents of a sequential file.
-
-```
-C64:\> TYPE"README.SEQ",8
-```
-
-### SCRATCH
-Delete a file.
-
-```
-C64:\> SCRATCH"OLDFILE",8
-```
-
-### RENAME
-Rename a file.
-
-```
-C64:\> RENAME"NEWNAME=OLDNAME",8
-```
-
-### COPY
-Copy a file.
-
-```
-C64:\> COPY"BACKUP=ORIGINAL",8
-```
-
-### HEADER
-Format (header) a disk.
-
-```
-C64:\> HEADER"MYDISK",8
-```
-
-### STATUS
-Show drive status and free blocks.
-
-```
-C64:\> STATUS
-```
-
-### HELP
-List available commands.
-
-```
-C64:\> HELP
-```
-
-### BASIC
-Exit the C64-DOS shell and return to stock BASIC.
-
-```
-C64:\> BASIC
-```
-
-### RESET
-Reboot the system.
-
-```
-C64:\> RESET
-```
-
-### INFO LIMITS
-Display C64 DOS and memory limits.
-
-```
-C64:\> INFO LIMITS
-PRG MAX: ~202 BLOCKS
-SEQ MAX: 168656 BYTES
-REL MAX: 167132 BYTES/DISK
-BASIC RAM: $0801-$9FFF
-```
-
-## Notes on File Sizes
-
-- A standard 1541 disk has 683 blocks total; after formatting and directory overhead roughly 664 blocks are usable, with practical free space often reported around 202–664 depending on content.
-- PRG files are limited by available RAM and disk space.
-- SEQ files can be larger but are constrained by the 1541 filesystem.
-- Relative (REL) files have their own size ceilings.
-
-These limits are shown by `INFO LIMITS` for educational and nostalgic accuracy.
+| Mode | Resolution |
+|------|------------|
+| CLASSIC | 40×25 text (green phosphor) |
+| HIRES | 320×200 multicolor |
+| USB | 800×600 via USB display adapter |
