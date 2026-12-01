@@ -1,27 +1,16 @@
-# BRICK-64 / C64-DOS
-# Builds on Linux and macOS (Apple Silicon & Intel)
-
-CC      = cc
-CFLAGS  = -Wall -Wextra -O2 -std=c99
-TARGET  = c64dos
-SRC     = src/c64dos.c
-
-.PHONY: all clean demo install python-demo
-
-all: $(TARGET)
-
-$(TARGET): $(SRC)
-	$(CC) $(CFLAGS) -o $(TARGET) $(SRC)
-
-demo: $(TARGET)
-	./$(TARGET) --demo
-
+CC      ?= cc
+CFLAGS  ?= -std=c11 -O2 -Wall -Wextra -Wformat=2 -Wformat-security -fstack-protector-strong -D_FORTIFY_SOURCE=2 -fPIE
+LDFLAGS ?= -pie -Wl,-z,relro,-z,now,-z,noexecstack
+all: brick64
+brick64: brickllm.c brickvm.c
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ brickllm.c -lm
+brickvm: brickvm.c
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ brickvm.c
+tests/tiny.b64m: tools/mkmodel.py
+	python3 tools/mkmodel.py $@
+test: brick64 tests/tiny.b64m
+	./brick64 --selftest tests/tiny.b64m
+	python3 tests/check_logits.py ./brick64 tests/tiny.b64m
+	sh tests/smoke.sh
 clean:
-	rm -f $(TARGET)
-
-install: $(TARGET)
-	install -m 755 $(TARGET) /usr/local/bin/$(TARGET)
-
-# Python fallback (works everywhere, including macOS)
-python-demo:
-	python3 src/c64dos.py --demo
+	rm -f brick64 brickvm

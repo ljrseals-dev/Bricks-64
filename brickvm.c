@@ -1,5 +1,5 @@
 /*
- * BRICK-64 MicroVM  (prototype v0.0.2, DRAFT)
+ * BRICK-64 MicroVM  (prototype v0.0.3, DRAFT)
  * Security-focused software micro VM built around the BRICK-64 / C64-DOS idea:
  * 64 KB guest RAM, 256-byte pages (= C64-DOS blocks), a virtual drive 8, a console.
  *
@@ -30,9 +30,12 @@
 #define VD_FILE_MAX 1024u
 #define VD_QUOTA   4096u
 #define DEFAULT_FUEL 1000000u
+#define INFER_PROMPT_MAX 256u
+#define INFER_OUT_MAX    256u
+#define INFER_MAX_NEW    64u         /* per call; the VM budget caps the total */
 
 enum { P_R = 1, P_W = 2, P_X = 4 };
-enum { CAP_CONSOLE = 1, CAP_DRIVE_R = 2, CAP_DRIVE_W = 4, CAP_NET = 8 };
+enum { CAP_CONSOLE = 1, CAP_DRIVE_R = 2, CAP_DRIVE_W = 4, CAP_NET = 8, CAP_INFER = 16 };
 enum { S_READY, S_RUN, S_HALT, S_FAULT };
 typedef enum { F_NONE, F_ILLEGAL, F_REG, F_MEM_R, F_MEM_W, F_MEM_X, F_ALIGN,
                F_FUEL, F_SYS_DENIED, F_SYS_BAD, F_QUOTA } Fault;
@@ -41,14 +44,19 @@ static const char *FAULT_NAME[] = { "NONE", "ILLEGAL-OP", "BAD-REGISTER", "MEM-R
     "SYSCALL-UNKNOWN", "OUTPUT-QUOTA" };
 
 enum { OP_HALT, OP_LDI, OP_LDB, OP_STB, OP_ADD, OP_SUB, OP_MOV, OP_JMP, OP_JNZ, OP_SYS };
-enum { SYS_EXIT, SYS_PUTC, SYS_WRITE, SYS_FWRITE, SYS_FREAD, SYS_NET };
-enum { A_LOAD, A_SYS, A_DENY, A_FAULT, A_HALT, A_RESET, A_REFUSE };
+enum { SYS_EXIT, SYS_PUTC, SYS_WRITE, SYS_FWRITE, SYS_FREAD, SYS_NET, SYS_INFER };
+enum { A_LOAD, A_SYS, A_DENY, A_FAULT, A_HALT, A_RESET, A_REFUSE, A_INFER };
 
 /* ---------- virtual drive 8: pure RAM, no host filesystem ---------- */
 typedef struct { char name[VD_NAME + 1]; uint16_t len; uint8_t data[VD_FILE_MAX]; int used; } VFile;
 typedef struct { VFile f[VD_FILES]; uint32_t used; } VDrive;
 
 typedef struct { uint32_t step; uint16_t pc, info; uint8_t kind; } Audit;
+
+/* Host-side inference hook. The guest never sees weights or host pointers: it passes a prompt and gets bytes back.
+ * Returns output length (>=0) or <0 on refusal. *used = tokens charged against the VM budget. */
+typedef int (*InferFn)(void *ctx, const uint8_t *prompt, uint32_t plen, uint8_t *out, uint32_t ocap,
+                       uint32_t max_new, uint32_t budget, uint32_t *used);
 
 typedef struct {
     uint8_t  mem[MEM_SIZE];
@@ -64,6 +72,9 @@ typedef struct {
     Audit    aud[AUD_N];
     uint64_t aud_n;                  /* 64-bit sequence; ring keeps the last AUD_N events */
     VDrive   vd;
+    InferFn  infer;                  /* NULL = no model attached */
+    void    *infer_ctx;
+    uint32_t infer_budget;           /* tokens this VM may still spend on inference */
 } VM;
 
 /* ---------- helpers ---------- */
@@ -229,6 +240,21 @@ static void do_sys(VM *v, uint16_t n) {
         if (!chk(v, r1, f->len, P_W)) { vm_fault(v, F_MEM_W, r1); break; }
         memcpy(v->mem + r1, f->data, f->len);
         v->r[0] = f->len; break; }
+    case SYS_INFER: {                   /* r0=prompt ptr r1=prompt len r2=out ptr r3=out cap -> r0=out len or 0xFFFF */
+        if (!(v->caps & CAP_INFER)) { deny(v, n); break; }
+        uint16_t r3 = v->r[3];
+        if (!v->infer || r1 == 0 || r1 > INFER_PROMPT_MAX || r3 == 0 || r3 > INFER_OUT_MAX || v->infer_budget == 0) {
+            v->r[0] = 0xFFFF; break; }
+        if (!chk(v, r0, r1, P_R)) { vm_fault(v, F_MEM_R, r0); break; }
+        if (!chk(v, r2, r3, P_W)) { vm_fault(v, F_MEM_W, r2); break; }
+        uint8_t tmp[INFER_OUT_MAX]; uint32_t used = 0;
+        int got = v->infer(v->infer_ctx, v->mem + r0, r1, tmp, r3, INFER_MAX_NEW, v->infer_budget, &used);
+        if (used > v->infer_budget) used = v->infer_budget;
+        v->infer_budget -= used;
+        audit(v, A_INFER, (uint16_t)(used > 0xFFFF ? 0xFFFF : used));
+        if (got < 0 || (uint32_t)got > r3) { v->r[0] = 0xFFFF; break; }
+        memcpy(v->mem + r2, tmp, (size_t)got);
+        v->r[0] = (uint16_t)got; break; }
     case SYS_NET:                       /* no network in this build: even with the cap it only errors */
         if (!(v->caps & CAP_NET)) { deny(v, n); break; }
         v->r[0] = 0xFFFF; break;
@@ -278,7 +304,7 @@ static Fault vm_run(VM *v) {
 }
 
 static void audit_dump(const VM *v) {
-    static const char *K[] = { "LOAD", "SYS", "DENY", "FAULT", "HALT", "RESET", "REFUSE" };
+    static const char *K[] = { "LOAD", "SYS", "DENY", "FAULT", "HALT", "RESET", "REFUSE", "INFER" };
     uint64_t n = v->aud_n < AUD_N ? v->aud_n : AUD_N, s = v->aud_n - n;
     for (uint64_t i = 0; i < n; i++) {
         const Audit *a = &v->aud[(s + i) % AUD_N];
@@ -471,6 +497,7 @@ static int parse_caps(const char *s, uint8_t *out) {
             if (strcmp(tok, "console") == 0) c |= CAP_CONSOLE;
             else if (strcmp(tok, "drive_r") == 0) c |= CAP_DRIVE_R;
             else if (strcmp(tok, "drive_w") == 0) c |= CAP_DRIVE_W;
+            else if (strcmp(tok, "infer") == 0) c |= CAP_INFER;
             else return -1;
             if (ch == 0) break;
             i = 0;
@@ -481,11 +508,12 @@ static int parse_caps(const char *s, uint8_t *out) {
     }
     *out = c; return 0;
 }
+#ifndef BRICKVM_LIB
 int main(int argc, char **argv) {
     if (argc >= 3 && strcmp(argv[1], "run") == 0) {
         uint8_t caps = 0;
         if (argc >= 4 && parse_caps(argv[3], &caps) != 0) {
-            fprintf(stderr, "bad capability list (use console,drive_r,drive_w)\n"); return 2; }
+            fprintf(stderr, "bad capability list (use console,drive_r,drive_w,infer)\n"); return 2; }
         FILE *f = fopen(argv[2], "rb");
         if (!f) { perror("open"); return 2; }
         static uint8_t img[MEM_SIZE + 16];
@@ -504,3 +532,4 @@ int main(int argc, char **argv) {
     }
     return selftest();
 }
+#endif /* BRICKVM_LIB */
